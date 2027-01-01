@@ -1,4 +1,3 @@
-
 name: Meferes Coins Android APK
 
 on:
@@ -17,216 +16,161 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Checkout
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Java 17
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # 3. Install Android SDK manually
       - name: Install Android SDK
         shell: bash
         run: |
           set -euo pipefail
-
           SDK="$RUNNER_TEMP/android-sdk"
-
           mkdir -p "$SDK/cmdline-tools"
-
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
           echo "$SDK/platform-tools" >> "$GITHUB_PATH"
-
           sudo apt-get update
           sudo apt-get install -y curl unzip
-
-          curl -fL \
-            "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" \
-            -o "$RUNNER_TEMP/android-tools.zip"
-
+          curl -fL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$RUNNER_TEMP/android-tools.zip"
           mkdir -p "$RUNNER_TEMP/android-tools"
-
-          unzip -q "$RUNNER_TEMP/android-tools.zip" \
-            -d "$RUNNER_TEMP/android-tools"
-
-          mv "$RUNNER_TEMP/android-tools/cmdline-tools" \
-            "$SDK/cmdline-tools/latest"
-
+          unzip -q "$RUNNER_TEMP/android-tools.zip" -d "$RUNNER_TEMP/android-tools"
+          mv "$RUNNER_TEMP/android-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
           SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-
           yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses || true
+          "$SDKMANAGER" --sdk_root="$SDK" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-          "$SDKMANAGER" --sdk_root="$SDK" --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-          echo "Android SDK ready"
-
-      # 4. Extract ZIP files
       - name: Extract project archives
         shell: bash
         run: |
           set -euo pipefail
-
           while IFS= read -r -d '' ZIP; do
             DEST="${ZIP%.zip}"
-
             if [ ! -d "$DEST" ]; then
               mkdir -p "$DEST"
               unzip -oq "$ZIP" -d "$DEST"
             fi
-          done < <(
-            find . -type f -iname "*.zip" \
-              -not -path "./.git/*" -print0
-          )
+          done < <(find . -type f -iname "*.zip" -not -path "./.git/*" -print0)
 
-      # 5. Detect project
       - name: Detect Android project
         id: project
         shell: bash
         run: |
           set -euo pipefail
-
-          SETTINGS=$(find . -type f \
-            \( -name settings.gradle \
-            -o -name settings.gradle.kts \) \
-            -not -path "*/.git/*" \
-            -not -path "*/.gradle/*" \
-            -print -quit)
-
+          SETTINGS=$(find . -type f \( -name settings.gradle -o -name settings.gradle.kts \) -not -path "*/.git/*" -not -path "*/.gradle/*" -print -quit)
           if [ -z "$SETTINGS" ]; then
             echo "ERROR: Android project not found"
             find . -maxdepth 5 -type f | head -200
             exit 1
           fi
-
           DIR=$(dirname "$SETTINGS")
-
-          if [ ! -f "$DIR/build.gradle" ] && \
-             [ ! -f "$DIR/build.gradle.kts" ]; then
+          if [ ! -f "$DIR/build.gradle" ] && [ ! -f "$DIR/build.gradle.kts" ]; then
             echo "ERROR: Root build.gradle missing"
             exit 1
           fi
-
           echo "Project directory: $DIR"
-
           echo "dir=$DIR" >> "$GITHUB_OUTPUT"
 
-      # 6. Detect Gradle version
+      # Repair the missing launcher mipmap resource reported by AAPT.
+      - name: Ensure launcher icon resources exist
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR="${{ steps.project.outputs.dir }}"
+          APP="$DIR/app"
+          MANIFEST="$APP/src/main/AndroidManifest.xml"
+          if [ ! -f "$MANIFEST" ]; then
+            echo "ERROR: app module manifest not found: $MANIFEST"
+            exit 1
+          fi
+          RES="$APP/src/main/res/mipmap"
+          mkdir -p "$RES"
+          if [ ! -f "$RES/ic_launcher.xml" ] && [ ! -f "$RES/ic_launcher.png" ] && [ ! -f "$RES/ic_launcher.webp" ]; then
+            cat > "$RES/ic_launcher.xml" <<'XML'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp"
+              android:height="48dp"
+              android:viewportWidth="48"
+              android:viewportHeight="48">
+              <path android:fillColor="#1769AA" android:pathData="M24,0A24,24 0,1 0,24 48A24,24 0,1 0,24 0"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M26,8L22,8L22,11.2C17.8,11.8 15,14.2 15,17.6C15,21.3 17.8,22.8 22,24L22,31.8C19.8,31.3 18.3,30.1 17.1,28.4L13.8,31C15.6,33.7 18.2,35.3 22,35.8L22,40L26,40L26,35.7C30.4,35.1 33,32.8 33,29.2C33,25.4 30.4,23.6 26,22.4L26,15.1C27.8,15.5 29.1,16.4 30.2,17.8L33.2,15.1C31.4,12.9 29,11.6 26,11.2L26,8M22,15L22,21.4C20,20.7 19,19.9 19,18.3C19,16.8 20.1,15.6 22,15M26,26.5C28.1,27.2 29,28.1 29,29.4C29,31 27.9,32.1 26,32.6L26,26.5"/>
+          </vector>
+          XML
+          fi
+          if [ ! -f "$RES/ic_launcher_round.xml" ] && [ ! -f "$RES/ic_launcher_round.png" ] && [ ! -f "$RES/ic_launcher_round.webp" ]; then
+            cp "$RES/ic_launcher.xml" "$RES/ic_launcher_round.xml" 2>/dev/null || true
+          fi
+          echo "Launcher icon resource check completed."
+
       - name: Detect Gradle version
         id: gradle
         shell: bash
         run: |
           set -euo pipefail
-
           DIR="${{ steps.project.outputs.dir }}"
           PROP="$DIR/gradle/wrapper/gradle-wrapper.properties"
-
           if [ ! -f "$PROP" ]; then
             echo "ERROR: gradle-wrapper.properties missing"
             exit 1
           fi
-
-          VERSION=$(grep -oE \
-            'gradle-[0-9]+(\.[0-9]+)*(-bin|-all)\.zip' \
-            "$PROP" | head -n 1 | \
-            sed -E 's/gradle-//;s/-(bin|all)\.zip//')
-
+          VERSION=$(grep -oE 'gradle-[0-9]+(\.[0-9]+)*(-bin|-all)\.zip' "$PROP" | head -n 1 | sed -E 's/gradle-//;s/-(bin|all)\.zip//')
           if [ -z "$VERSION" ]; then
             echo "ERROR: Cannot detect Gradle version"
             exit 1
           fi
-
           echo "Gradle version: $VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      # 7. Install official Gradle
       - name: Install official Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ steps.gradle.outputs.version }}
 
-      # 8. Repair Gradle Wrapper
       - name: Regenerate Gradle Wrapper
         shell: bash
         run: |
           set -euo pipefail
-
           DIR="${{ steps.project.outputs.dir }}"
           VERSION="${{ steps.gradle.outputs.version }}"
-
           cd "$DIR"
-
-          echo "Removing corrupted wrapper JAR"
-
           rm -f gradle/wrapper/gradle-wrapper.jar
-
-          # Generate wrapper using official Gradle
-          gradle wrapper \
-            --gradle-version "$VERSION" \
-            --distribution-type bin \
-            --no-daemon
-
+          gradle wrapper --gradle-version "$VERSION" --distribution-type bin --no-daemon
           chmod +x gradlew
-
-          echo "Checking wrapper JAR"
-
           jar tf gradle/wrapper/gradle-wrapper.jar >/dev/null
 
-          echo "Wrapper repaired successfully"
-
-      # 9. Verify Gradle
       - name: Verify Gradle
         shell: bash
         run: |
           set -euo pipefail
-
           DIR="${{ steps.project.outputs.dir }}"
           cd "$DIR"
-
           ./gradlew --version
 
-      # 10. Build APK
       - name: Build Android APK
         shell: bash
         run: |
           set -euo pipefail
-
           DIR="${{ steps.project.outputs.dir }}"
           cd "$DIR"
+          ./gradlew clean assembleDebug --no-daemon --stacktrace
 
-          ./gradlew clean assembleDebug \
-            --no-daemon \
-            --stacktrace
-
-      # 11. Collect APK
       - name: Collect APK
         shell: bash
         run: |
           set -euo pipefail
-
           DIR="${{ steps.project.outputs.dir }}"
-
           mkdir -p output
-
-          find "$DIR" -type f \
-            -path "*/build/outputs/apk/debug/*.apk" \
-            -exec cp {} output/ \;
-
+          find "$DIR" -type f -path "*/build/outputs/apk/debug/*.apk" -exec cp {} output/ \;
           if ! find output -name "*.apk" -print -quit | grep -q .; then
             echo "ERROR: APK not generated"
             exit 1
           fi
-
           ls -lh output/
 
-      # 12. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
